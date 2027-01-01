@@ -471,9 +471,32 @@ function normalizeFxPost(statusId: string, value: unknown): ProviderResult {
   };
 }
 
-function mapHttpFailure(status: number): XMediaFailureReason | null {
+function isExplicitRestriction(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  const fxStatus = isRecord(value.status) ? value.status : value;
+
+  if (
+    fxStatus.type === "tombstone" &&
+    fxTombstoneReason(fxStatus) === "restricted"
+  ) {
+    return true;
+  }
+
+  return (
+    value.__typename === "TweetTombstone" &&
+    syndicationTombstoneReason(value) === "restricted"
+  );
+}
+
+function mapHttpFailure(
+  status: number,
+  value?: unknown,
+): XMediaFailureReason | null {
   if (status === 401 || status === 403) {
-    return "restricted";
+    return isExplicitRestriction(value) ? "restricted" : "upstream_error";
   }
 
   if (status === 404) {
@@ -505,7 +528,7 @@ async function fetchFromFxTwitter(statusId: string): Promise<ProviderResult> {
     };
   }
 
-  const transportFailure = mapHttpFailure(response.status);
+  const transportFailure = mapHttpFailure(response.status, response.value);
 
   if (transportFailure) {
     return { ok: false, reason: transportFailure };
@@ -515,7 +538,7 @@ async function fetchFromFxTwitter(statusId: string): Promise<ProviderResult> {
   const effectiveStatus = bodyCode !== null && Number.isInteger(bodyCode)
     ? bodyCode
     : response.status;
-  const failure = mapHttpFailure(effectiveStatus);
+  const failure = mapHttpFailure(effectiveStatus, response.value);
 
   if (failure) {
     return { ok: false, reason: failure };
@@ -671,7 +694,7 @@ async function fetchFromSyndication(statusId: string): Promise<ProviderResult> {
     };
   }
 
-  const failure = mapHttpFailure(response.status);
+  const failure = mapHttpFailure(response.status, response.value);
 
   if (failure) {
     return { ok: false, reason: failure };
@@ -728,8 +751,8 @@ export async function resolveXMedia(statusId: string): Promise<ResolveXMediaResu
     return primary;
   }
 
-  // A positive post lookup with no direct video is authoritative, and private
-  // posts must never be probed through additional providers.
+  // A positive post lookup with no direct video is authoritative, and explicit
+  // private-post tombstones must never be probed through additional providers.
   if (primary.reason === "no_video" || primary.reason === "restricted") {
     return primary;
   }

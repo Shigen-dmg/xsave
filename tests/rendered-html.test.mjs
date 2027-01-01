@@ -122,3 +122,103 @@ test("rejects an invalid X URL without making an external request", async () => 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("tries X syndication when the metadata provider rejects a post", async () => {
+  const originalFetch = globalThis.fetch;
+  const postId = "1234567890123456789";
+  const requestedHosts = [];
+
+  globalThis.fetch = async (input) => {
+    const url = new URL(input);
+    requestedHosts.push(url.hostname);
+
+    if (url.hostname === "api.fxtwitter.com") {
+      return Response.json(
+        { code: 403, message: "Sensitive content" },
+        { status: 403 },
+      );
+    }
+
+    if (url.hostname === "cdn.syndication.twimg.com") {
+      return Response.json({
+        __typename: "Tweet",
+        id_str: postId,
+        user: { name: "Test User", screen_name: "test_user" },
+        mediaDetails: [
+          {
+            type: "video",
+            video_info: {
+              variants: [
+                {
+                  content_type: "video/mp4",
+                  bitrate: 832000,
+                  url: "https://video.twimg.com/ext_tw_video/123/pu/vid/640x360/example.mp4",
+                },
+              ],
+            },
+          },
+        ],
+      });
+    }
+
+    throw new Error(`Unexpected external host: ${url.hostname}`);
+  };
+
+  try {
+    const response = await render("/api/download", {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+        origin: siteOrigin,
+        "sec-fetch-site": "same-origin",
+      },
+      body: JSON.stringify({ url: `https://x.com/test_user/status/${postId}` }),
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).success, true);
+    assert.deepEqual(requestedHosts, [
+      "api.fxtwitter.com",
+      "cdn.syndication.twimg.com",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not try another provider for an explicitly protected post", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedHosts = [];
+
+  globalThis.fetch = async (input) => {
+    const url = new URL(input);
+    requestedHosts.push(url.hostname);
+    return Response.json(
+      {
+        code: 403,
+        status: { type: "tombstone", reason: "protected" },
+      },
+      { status: 403 },
+    );
+  };
+
+  try {
+    const response = await render("/api/download", {
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+        origin: siteOrigin,
+        "sec-fetch-site": "same-origin",
+      },
+      body: JSON.stringify({ url: "https://x.com/test_user/status/123456789" }),
+    });
+
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).error.code, "NOT_PUBLIC");
+    assert.deepEqual(requestedHosts, ["api.fxtwitter.com"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
